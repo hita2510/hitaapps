@@ -1,0 +1,961 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>バイク乗車ポジション・シミュレーター v3（試作）</title>
+<style>
+  body { font-family: sans-serif; margin: 12px; color: #222; background: #faf8f4; }
+  h1 { font-size: 19px; }
+  h2 { font-size: 16px; margin: 18px 0 6px; }
+  .warn { background: #fff3cd; border: 1px solid #e0c36a; border-radius: 8px; padding: 8px 10px; font-size: 13px; }
+  .row { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; align-items: center; }
+  button { padding: 8px 12px; border: 1px solid #999; background: #fff; border-radius: 8px; font-size: 14px; }
+  button.on { background: #333; color: #fff; }
+  label { font-size: 13px; display: inline-flex; flex-direction: column; gap: 2px; }
+  input[type=number], input[type=url] { width: 92px; padding: 6px; font-size: 15px; }
+  fieldset { border: 1px solid #ccc; border-radius: 8px; margin: 10px 0; }
+  legend { font-size: 13px; color: #555; padding: 0 6px; }
+  svg { width: 100%; height: auto; background: #eee; border-radius: 10px; touch-action: manipulation; }
+  .result { font-size: 14px; line-height: 1.9; }
+  .result b { font-size: 16px; }
+  .judge { font-size: 15px; font-weight: bold; margin: 8px 0; }
+  details { border: 1px solid #ccc; border-radius: 8px; padding: 6px 10px; margin: 10px 0; background: #fff; }
+  summary { font-size: 14px; font-weight: bold; padding: 4px 0; }
+  .model-now { font-size: 15px; font-weight: bold; margin: 6px 0; }
+  .pick button.on { background: #c0392b; border-color: #c0392b; }
+  #pickStatus { font-size: 13px; color: #555; }
+  .note { font-size: 12px; color: #666; }
+  select { font-size: 15px; padding: 6px; }
+  /* v3試作：写真から体格推定 */
+  #camOverlay { position: fixed; inset: 0; background: #000; z-index: 50; display: flex; flex-direction: column; }
+  #camWrap { position: relative; flex: 1; overflow: hidden; }
+  #camVideo { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  #camVideo.mirror { transform: scaleX(-1); }
+  #camGuide { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  #camMsg { color: #fff; text-align: center; padding: 10px 12px 4px; font-size: 15px; }
+  #camStatus { color: #4ade80; text-align: center; padding: 2px 12px 6px; font-size: 14px; min-height: 20px; }
+  #camBtns { display: flex; gap: 8px; justify-content: center; padding: 10px; flex-wrap: wrap; }
+  #camBtns button { font-size: 16px; padding: 12px 20px; border-radius: 24px; }
+  #camShot { background: #fff; color: #111; font-weight: bold; }
+  #rpThumbs canvas { width: 150px; height: auto; border-radius: 8px; border: 1px solid #ccc; }
+  #rpResult table { border-collapse: collapse; font-size: 14px; margin: 6px 0; }
+  #rpResult td, #rpResult th { border: 1px solid #ccc; padding: 4px 10px; text-align: right; }
+  #rpResult th { background: #f0ece2; }
+</style>
+</head>
+<body>
+<h1>バイク乗車ポジション・シミュレーター v3（試作）</h1>
+<p class="warn">⚠️ 「スポーツ（仮の代表値）」など仮の車種は実車スペックではありません。CBR1000RR-R (2027) は写真から抽出した実測ベースの値です（要確認）。ライダーの部位の長さは身長から推定しています。</p>
+
+<details id="riderDetails">
+<summary>ライダーの入力値</summary>
+<div class="row">
+  <label>身長 (cm)<input id="height" type="number" value="170" step="1"></label>
+  <button id="autoBody">身長から部位を推定</button>
+</div>
+<div class="row">
+  <label>胴の長さ (mm)<input id="torso" type="number" value="520" step="5"></label>
+  <label>上腕 (mm)<input id="upperArm" type="number" value="290" step="5"></label>
+  <label>前腕＋手 (mm)<input id="forearm" type="number" value="275" step="5"></label>
+  <label>大腿 (mm)<input id="thigh" type="number" value="415" step="5"></label>
+  <label>脛 (mm)<input id="shin" type="number" value="410" step="5"></label>
+  <label>背筋カーブ補正 (%)<input id="backCurve" type="number" value="100" step="10"></label>
+  <label>足のサイズ (cm)<input id="footSize" type="number" value="26.5" step="0.5"></label>
+  <label>腰の高さ補正 (mm)<input id="hipLift" type="number" value="80" step="5"></label>
+</div>
+<p class="note">足は靴を履いた想定で推定しています：足長＝サイズ＋12mm（靴の余裕）、母指球はかかとの72%の位置、足首の高さは足長の約26%。つま先立ちになると、かかとの浮きを描画と数値で出します。</p>
+</details>
+
+<details id="riderPhotoDetails" open>
+<summary>写真から体格を推定（v3試作）</summary>
+<p class="note">写真はオンラインに送信されません。すべてこの端末の中で処理され、ページを閉じると消えます（初回のみ、検出モデル約19MBをダウンロードします）。</p>
+<div class="row">
+  <button id="rpHalf">片手で撮る（半身）</button>
+  <button id="rpProp">置いて撮る（全身）</button>
+  <button id="rpSelect">写真を選ぶ</button>
+  <input id="rpFile" type="file" accept="image/*" multiple style="display:none">
+</div>
+<div class="row">
+  <span class="note">カメラ許可が取れない場合：</span>
+  <button id="rpCapHalf">標準カメラで撮る（半身2枚）</button>
+  <button id="rpCapFull">標準カメラで撮る（全身）</button>
+  <button id="rpCapNext" style="display:none">下半身を撮る</button>
+  <input id="rpCapFront" type="file" accept="image/*" capture="user" style="display:none">
+  <input id="rpCapRear" type="file" accept="image/*" capture="environment" style="display:none">
+</div>
+<details>
+<summary>カメラが使えないとき（許可の出し方）</summary>
+<p class="note">ガイド付き撮影は、ページへのカメラ許可が必要です。「片手で撮る」「置いて撮る」を押したときに許可の確認が出たら「許可」を選んでください。一度「ブロック」すると確認が出なくなるので、その場合はブラウザの設定から許可し直します。</p>
+<p class="note"><b>Android Chrome</b>：アドレスバー左のアイコン（調整マーク）→ 権限 → カメラ → 許可。または ⋮メニュー → 設定 → サイトの設定 → カメラ → このサイトを選んで許可。</p>
+<p class="note"><b>iPhone Safari</b>：アドレスバーの「ぁあ」→ Webサイトの設定 → カメラ → 許可。または 設定アプリ → Safari → カメラ。</p>
+<p class="note">アプリ内ブラウザ（SNSやチャットアプリの中で開いた場合）はカメラ許可が出せないことがあります。その場合は Chrome / Safari で開き直してください。HTMLファイルを端末で直接開いた場合もカメラは使えません（HTTPS配信のページでのみ許可できます）。</p>
+<p class="note">許可が取れなくても、「写真を選ぶ」と「標準カメラで撮る」は使えます（標準カメラはガイド表示なし）。</p>
+</details>
+
+<p class="note">一人で撮る想定です。片手撮影は持ち手と反対側の半身で十分なので、上半身→下半身の2枚をガイド付きで撮ります。既存写真（座ってる写真・バイクに乗ってる写真でも可）からも推定できます。身長の入力値でスケールを校正します。</p>
+<div id="rpStatus" class="note"></div>
+<div id="rpThumbs" class="row"></div>
+<div id="rpResult"></div>
+<div class="row">
+  <button id="rpReflect" disabled>入力欄に反映</button>
+  <button id="rpClear">推定をリセット</button>
+</div>
+</details>
+
+<div id="camOverlay" style="display:none">
+  <div id="camMsg"></div>
+  <div id="camStatus"></div>
+  <div id="camWrap">
+    <video id="camVideo" autoplay playsinline muted></video>
+    <svg id="camGuide" viewBox="0 0 300 400" preserveAspectRatio="xMidYMid meet">
+      <g id="guideFlip">
+        <g id="guideFull" fill="rgba(74,222,128,0.08)" stroke="#4ade80" stroke-width="3" stroke-dasharray="8 6">
+          <circle cx="150" cy="42" r="24"/>
+          <path d="M118,78 L96,150 L88,215 L104,220 L116,165 L124,205 L118,300 L116,378 L138,378 L148,290 L152,290 L162,378 L184,378 L182,300 L176,205 L184,165 L196,220 L212,215 L204,150 L182,78 Q150,64 118,78 Z"/>
+        </g>
+        <g id="guideUpper" fill="rgba(74,222,128,0.08)" stroke="#4ade80" stroke-width="3" stroke-dasharray="8 6" style="display:none">
+          <circle cx="100" cy="58" r="30"/>
+          <path d="M62,100 L40,185 L34,262 L56,268 L72,198 L80,300 L150,300 L150,98 Q104,82 62,100 Z"/>
+          <line x1="150" y1="90" x2="150" y2="300" stroke-dasharray="3 6"/>
+        </g>
+        <g id="guideLower" fill="rgba(74,222,128,0.08)" stroke="#4ade80" stroke-width="3" stroke-dasharray="8 6" style="display:none">
+          <path d="M80,16 L150,16 L150,96 L138,240 L136,358 L152,358 L152,374 L104,374 L104,358 L112,358 L104,240 L88,96 Z"/>
+          <line x1="150" y1="16" x2="150" y2="374" stroke-dasharray="3 6"/>
+        </g>
+      </g>
+    </svg>
+  </div>
+  <div id="camBtns">
+    <button id="camHand">持ち手：右手</button>
+    <button id="camFacing">背面カメラ</button>
+    <button id="camShot">撮影</button>
+    <button id="camCancel">キャンセル</button>
+  </div>
+</div>
+
+
+<details id="catDetails">
+<summary>カテゴリ：<span id="catSummary">スポーツ</span></summary>
+<div class="row" id="cats"></div>
+</details>
+
+<div class="row">
+  <label>車種
+    <select id="modelSel"></select>
+  </label>
+</div>
+<p class="model-now" id="nowBike"></p>
+
+<div class="row">
+  <button id="loadSample">選択中の車種の写真を重ねる</button>
+  <label style="flex-direction:row;align-items:center;gap:6px"><input id="overlayChk" type="checkbox" checked> 写真を図に重ねる</label>
+</div>
+
+<div class="row">姿勢：
+  <button data-mode="ride" class="on">乗車姿勢</button>
+  <button data-mode="both">足つき（両足）</button>
+  <button data-mode="left">足つき（左足だけ）</button>
+</div>
+
+<svg id="view" viewBox="-250 -520 2250 1840" xmlns="http://www.w3.org/2000/svg"></svg>
+<p class="judge" id="judge"></p>
+
+<details>
+<summary>数値を見る（見たい人だけ）</summary>
+<div class="result" id="result"></div>
+</details>
+
+<details id="photoDetails">
+<summary>オプション：写真を重ねる・写真から点を取り込む</summary>
+<p class="note">基本はデータベースの値で計算します。重ね表示のボタンは車種選択の下（標準表示）にあります。ここでは自分の写真を取り込んで、点を打ち直して微調整できます。</p>
+<p><input id="photoFile" type="file" accept="image/*"></p>
+<p>スマホでファイルが選べないときは、写真のURLでも読み込めるよ：<br>
+<input id="photoUrl" type="url" placeholder="写真のURLを貼る" style="width:65%;padding:6px"> <button id="loadUrl">URLから読み込む</button></p>
+<p class="note">写真は車種ごとに紐づいています（今は CBR1000RR-R と Ninja ZX-6R）。写真が無い車種では CBR の写真をサンプルとして表示します。</p>
+<p>打つ点を選んでから、写真をタップ／クリックするとその場所に点が置けるよ。点は自動で次に進まないので、同じ点を打ち直すこともできます。先に後輪・前輪の接地点を打つと、残りの点はホイールベースから実寸 (mm) に換算して、バイクの入力値へ自動で入ります。</p>
+<p class="pick" id="pickBtns"></p>
+<svg id="photoView" xmlns="http://www.w3.org/2000/svg" style="display:none"></svg>
+<p id="pickStatus"></p>
+</details>
+
+<details id="bikeDetails">
+<summary>点の微調整（バイクの入力値）</summary>
+<div class="row">
+  <label>ホイールベース (mm)<input id="wb" type="number" value="1400" step="5"></label>
+</div>
+<div class="row">
+  <label>サドル X (mm)<input id="saddleX" type="number" value="620" step="5"></label>
+  <label>サドル Y (mm)<input id="saddleY" type="number" value="820" step="5"></label>
+  <label>グリップ X (mm)<input id="gripX" type="number" value="1130" step="5"></label>
+  <label>グリップ Y (mm)<input id="gripY" type="number" value="960" step="5"></label>
+  <label>ステップ X (mm)<input id="stepX" type="number" value="640" step="5"></label>
+  <label>ステップ Y (mm)<input id="stepY" type="number" value="360" step="5"></label>
+</div>
+<p class="note">X は後輪接地点からの前方距離、Y は地面からの高さだよ。</p>
+<p><button id="resetPoints">車種のデフォルトに戻す</button></p>
+<p><button id="exportPoints">打った点をDBに上書き用に表示</button></p>
+<p class="note">写真で打った点や、ここで直した数値を車種データベースに上書きしたいときは、このボタンを押して出てきた1行をコピーして、チャットで送ってね。その内容でDBに上書きして、シミュレーターにも反映し直すよ。</p>
+<p><textarea id="dbLine" rows="2" readonly style="width:100%; font-size:12px;"></textarea></p>
+</details>
+
+<script>
+const $ = id => document.getElementById(id);
+const PRESETS = {
+  "スポーツ":   {wb:1400, saddle:[620,820],  grip:[1130,960],  step:[640,360]},
+  "ネイキッド": {wb:1410, saddle:[600,800],  grip:[1060,1060], step:[600,380]},
+  "クルーザー": {wb:1620, saddle:[480,680],  grip:[950,1060],  step:[980,300]},
+  "アドベンチャー": {wb:1520, saddle:[640,860], grip:[1100,1160], step:[640,430]},
+  "スクーター": {wb:1320, saddle:[580,780],  grip:[950,1060],  step:[860,200]}
+};
+const MODELS = {};
+for (const [c, p] of Object.entries(PRESETS)) MODELS[c] = [{name: c + "（仮の代表値）", ...p}];
+// === 車種データベース（db/bikes_db.json から自動生成。数値は手で編集しない） ===
+const BIKES_DB = /*BIKES_DB_START*/
+[{"name": "CBR1000RR-R (2027)", "maker": "Honda", "category": "スポーツ", "specs": {"wheelbase_mm": 1455, "seat_height_mm": 843, "overall_width_mm": 735, "seat_width_mm": null, "displacement_cc": 999}, "points": {"saddle": [344, 856], "grip": [1150, 912], "step": [403, 377], "origin": "後輪接地点原点、x=前方 mm、y=地面からの高さ mm", "provenance": "photo-measured", "verified_by": null}, "checked_date": "2026-12-05", "status": "抽出済み（要確認）"}, {"name": "Ninja ZX-6R (2027)", "maker": "Kawasaki", "category": "スポーツ", "specs": {"wheelbase_mm": 1400, "seat_height_mm": 830, "overall_width_mm": 710, "seat_width_mm": null, "displacement_cc": 636}, "points": {"saddle": [354, 831], "grip": [1091, 855], "step": [402, 357], "origin": "後輪接地点原点、x=前方 mm、y=地面からの高さ mm", "provenance": "photo-measured", "verified_by": null}, "checked_date": "2026-12-05", "status": "抽出済み（要確認）"}, {"name": "SV-7S (2027)", "maker": "Suzuki", "category": "ネイキッド", "specs": {"wheelbase_mm": 1445, "seat_height_mm": 785, "overall_width_mm": 785, "seat_width_mm": null, "displacement_cc": 645}, "points": {"saddle": [447, 790], "grip": [982, 1081], "step": [460, 293], "origin": "後輪接地点原点、x=前方 mm、y=地面からの高さ mm", "provenance": "photo-measured", "verified_by": null}, "checked_date": "2026-12-06", "status": "点抽出済み（要確認）"}, {"name": "SPRINT 440 (2027)", "maker": "Harley-Davidson", "category": "クルーザー", "specs": {"wheelbase_mm": 1450, "seat_height_mm": 683, "overall_width_mm": 815, "seat_width_mm": null, "displacement_cc": 440}, "points": {"saddle": [355, 706], "grip": [874, 1029], "step": [659, 209], "origin": "後輪接地点原点、x=前方 mm、y=地面からの高さ mm", "provenance": "photo-measured", "verified_by": null}, "checked_date": "2026-12-06", "status": "点抽出済み（要確認）"}, {"name": "CRF1150L Africa Twin Adventure Sports (2027)", "maker": "Honda", "category": "アドベンチャー", "specs": {"wheelbase_mm": 1575, "seat_height_mm": 830, "overall_width_mm": 960, "seat_width_mm": null, "displacement_cc": 1131}, "points": {"saddle": [512, 802], "grip": [956, 1158], "step": [590, 286], "origin": "後輪接地点原点、x=前方 mm、y=地面からの高さ mm", "provenance": "photo-measured", "verified_by": null}, "checked_date": "2026-12-06", "status": "点抽出済み（要確認）"}, {"name": "XENTER E (2027)", "maker": "Yamaha", "category": "スクーター", "specs": {"wheelbase_mm": 1485, "seat_height_mm": 790, "overall_width_mm": 775, "seat_width_mm": null, "displacement_cc": null}, "points": {"saddle": [596, 762], "grip": [982, 1024], "step": [912, 318], "origin": "後輪接地点原点、x=前方 mm、y=地面からの高さ mm", "provenance": "photo-measured", "verified_by": null}, "checked_date": "2026-12-06", "status": "点抽出済み（要確認）"}, {"name": "KLE500 SE Smartride (2027)", "maker": "Kawasaki", "category": "アドベンチャー", "specs": {"wheelbase_mm": 1570, "seat_height_mm": 870, "overall_width_mm": 980, "seat_width_mm": null, "displacement_cc": 451}, "points": {"saddle": [522, 855], "grip": [965, 1203], "step": [605, 317], "origin": "後輪接地点原点、x=前方 mm、y=地面からの高さ mm", "provenance": "photo-measured", "verified_by": null}, "checked_date": "2026-12-10", "status": "点抽出済み（要確認）"}, {"name": "Ténéré 700 ABS (2025)", "maker": "Yamaha", "category": "アドベンチャー", "specs": {"wheelbase_mm": 1595, "seat_height_mm": 875, "overall_width_mm": 935, "seat_width_mm": null, "displacement_cc": 689}, "points": {"saddle": [485, 880], "grip": [936, 1203], "step": [561, 330], "origin": "後輪接地点原点、x=前方 mm、y=地面からの高さ mm", "provenance": "photo-measured", "verified_by": null}, "checked_date": "2026-12-10", "status": "点抽出済み（要確認）"}, {"name": "Rebel 250 (2025)", "maker": "Honda", "category": "クルーザー", "specs": {"wheelbase_mm": 1490, "seat_height_mm": 690, "overall_width_mm": 810, "seat_width_mm": null, "displacement_cc": 249}, "points": {"saddle": [385, 715], "grip": [979, 1042], "step": [685, 210], "origin": "後輪接地点原点、x=前方 mm、y=地面からの高さ mm", "provenance": "photo-measured", "verified_by": null}, "checked_date": "2026-12-11", "status": "点抽出済み（要確認）"}, {"name": "PCX160 (2025)", "maker": "Honda", "category": "スクーター", "specs": {"wheelbase_mm": 1315, "seat_height_mm": 764, "overall_width_mm": 740, "seat_width_mm": null, "displacement_cc": 157}, "points": {"saddle": [432, 786], "grip": [785, 1018], "step": [881, 260], "origin": "後輪接地点原点、x=前方 mm、y=地面からの高さ mm", "provenance": "photo-measured", "verified_by": null}, "checked_date": "2026-12-11", "status": "点抽出済み（要確認）"}, {"name": "MT-07 (2025)", "maker": "Yamaha", "category": "ネイキッド", "specs": {"wheelbase_mm": 1395, "seat_height_mm": 805, "overall_width_mm": 780, "seat_width_mm": null, "displacement_cc": 689}, "points": {"saddle": [318, 806], "grip": [874, 1062], "step": [402, 321], "origin": "後輪接地点原点、x=前方 mm、y=地面からの高さ mm", "provenance": "photo-measured", "verified_by": null}, "checked_date": "2026-12-15", "status": "点抽出済み（要確認）"}]
+/*BIKES_DB_END*/;
+for (const m of BIKES_DB) MODELS[m.category].push({name: m.name, wb: m.specs.wheelbase_mm, saddle: m.points.saddle, grip: m.points.grip, step: m.points.step});
+const DB_PHOTO_PICKS = {};
+for (const m of BIKES_DB) { const s = m.photo && m.photo.side; if (s && s.contacts_px) DB_PHOTO_PICKS[m.name] = s.contacts_px; }
+let cat = "スポーツ", mode = "ride";
+let modelIdx = 0;
+const curModel = () => MODELS[cat][modelIdx];
+let lastPose = null; // 直近の計算結果（写真への重ね描きで使う）
+
+const catsEl = $("cats");
+Object.keys(PRESETS).forEach(c=>{
+  const b = document.createElement("button");
+  b.textContent = c; b.className = "catBtn" + (c===cat ? " on" : "");
+  b.onclick = ()=>{ cat = c; loadPreset(); };
+  catsEl.appendChild(b);
+});
+function loadPreset(){
+  document.querySelectorAll(".catBtn").forEach(b=>b.classList.toggle("on", b.textContent===cat));
+  $("catSummary").textContent = cat;
+  modelIdx = 0;
+  $("modelSel").innerHTML = MODELS[cat].map((m,i)=>`<option value="${i}">${m.name}</option>`).join("");
+  applyModel();
+}
+function applyModel(){
+  const p = curModel();
+  $("wb").value = p.wb;
+  $("saddleX").value = p.saddle[0]; $("saddleY").value = p.saddle[1];
+  $("gripX").value = p.grip[0];     $("gripY").value = p.grip[1];
+  $("stepX").value = p.step[0];     $("stepY").value = p.step[1];
+  $("nowBike").textContent = "車種：" + p.name;
+  compute();
+  if (photo) drawPhoto();
+}
+$("modelSel").onchange = ()=>{ modelIdx = Number($("modelSel").value); applyModel(); };
+$("resetPoints").onclick = ()=> applyModel(); // 車種のデフォルト値に戻す
+$("exportPoints").onclick = ()=>{ // 人が打った/直した点をDB上書き用に1行で出す（points.csv の形式）
+  const g = id => Math.round(Number($(id).value) || 0);
+  const line = [curModel().name, g("saddleX"), g("saddleY"), g("gripX"), g("gripY"), g("stepX"), g("stepY"), "human-picked"].join(",");
+  const ta = $("dbLine");
+  ta.value = line;
+  ta.focus(); ta.select();
+  if (navigator.clipboard) navigator.clipboard.writeText(line).catch(()=>{});
+};
+
+document.querySelectorAll("[data-mode]").forEach(b=>{
+  b.onclick = ()=>{ mode = b.dataset.mode;
+    document.querySelectorAll("[data-mode]").forEach(x=>x.classList.toggle("on", x===b));
+    compute(); };
+});
+function estimateBody(){
+  const h = Number($("height").value) || 170, s = h/170;
+  $("torso").value = Math.round(520*s); $("upperArm").value = Math.round(290*s);
+  $("forearm").value = Math.round(275*s); $("thigh").value = Math.round(415*s);
+  $("shin").value = Math.round(410*s);
+}
+$("autoBody").onclick = ()=>{ estimateBody(); compute(); };
+document.querySelectorAll("input").forEach(el=>el.addEventListener("input", compute));
+
+// 足まわり: 靴を履いた想定の推定。ball=母指球の位置が接地/ステップの基準
+function footGeom(){
+  const footLen = (Number($("footSize").value) || 26.5) * 10 + 12; // 靴の余裕 +12mm
+  return { footLen, ankleH: footLen * 0.26, ballFromHeel: footLen * 0.72, ankleBack: footLen * 0.62 };
+}
+// ball から足首の位置を返す。pitchRad>0 でつま先立ち（かかとが浮く）
+function ankleFromBall(ball, fg, pitchRad){
+  const c = Math.cos(pitchRad), s = Math.sin(pitchRad);
+  const ax = -fg.ankleBack, ay = fg.ankleH;
+  return [ball[0] + ax*c + ay*s, ball[1] + (-ax*s + ay*c)]; // 時計回りの回転で足首が上がる
+}
+function heelFromBall(ball, fg, pitchRad){
+  const c = Math.cos(pitchRad), s = Math.sin(pitchRad);
+  const hx = -fg.ballFromHeel, hy = 0;
+  return [ball[0] + hx*c + hy*s, Math.max(0, ball[1] + (-hx*s + hy*c))];
+}
+// ステップ上の足: 脛（膝→足首）と足（足首→母指球）のなす角が 70°〜130° に収まるよう pitch を調整する。
+// 範囲内なら従来どおり軽い つま先下がり(0.15rad)。あり得ない曲がり方を防ぐための制限
+function solveStepFoot(hip, P, fg, ballPt){
+  let pitch = 0.15, anklePt = ankleFromBall(ballPt, fg, pitch);
+  let leg = ik(hip[0], hip[1], anklePt[0], anklePt[1], P.th, P.sh, +1);
+  for (let i = 0; i < 3; i++) {
+    const u = [leg.joint[0]-anklePt[0], leg.joint[1]-anklePt[1]];
+    const ul = Math.hypot(u[0], u[1]) || 1; u[0] /= ul; u[1] /= ul;
+    const ab = [ballPt[0]-anklePt[0], ballPt[1]-anklePt[1]];
+    const cross = u[0]*ab[1] - u[1]*ab[0], dot = u[0]*ab[0] + u[1]*ab[1];
+    let theta = Math.atan2(Math.abs(cross), dot); // 脛と足のなす角
+    const clamped = Math.max(70*Math.PI/180, Math.min(130*Math.PI/180, theta));
+    if (Math.abs(clamped - theta) < 0.001) break;
+    const c = Math.cos(-clamped), s = Math.sin(-clamped);
+    const f = [u[0]*c - u[1]*s, u[0]*s + u[1]*c]; // 目標の足先方向
+    // 足首→母指球の向きは atan2(-ankleH, ankleBack) - pitch で決まる（ankleFromBall の回転が時計回りのため）
+    pitch = Math.atan2(-fg.ankleH, fg.ankleBack) - Math.atan2(f[1], f[0]);
+    anklePt = ankleFromBall(ballPt, fg, pitch);
+    leg = ik(hip[0], hip[1], anklePt[0], anklePt[1], P.th, P.sh, +1);
+  }
+  return {pitch, anklePt, leg};
+}
+function ik(ax, ay, bx, by, l1, l2, bend){
+  const dx = bx-ax, dy = by-ay, d0 = Math.hypot(dx,dy), d = Math.min(d0, l1+l2-0.001);
+  const a = Math.acos(Math.max(-1, Math.min(1, (l1*l1 + d*d - l2*l2) / (2*l1*d))));
+  const t = Math.atan2(dy, dx) + bend*a;
+  return { joint: [ax + l1*Math.cos(t), ay + l1*Math.sin(t)], end: [bx, by],
+           angle: Math.acos(Math.max(-1, Math.min(1, (l1*l1 + l2*l2 - d0*d0) / (2*l1*l2)))) * 180/Math.PI };
+}
+function sagitta(arcLen, chord){
+  if (chord <= 0 || arcLen <= chord * 1.0001) return 18;
+  const target = arcLen / chord;
+  let th = 1.0;
+  for (let i = 0; i < 30; i++) {
+    const f = th / Math.sin(th) - target;
+    const d = (Math.sin(th) - th * Math.cos(th)) / (Math.sin(th) * Math.sin(th));
+    th -= f / d;
+    if (th <= 0.01) { th = 0.01; break; }
+    if (th > 2.9) { th = 2.9; break; }
+  }
+  const R = chord / (2 * Math.sin(th));
+  return R * (1 - Math.cos(th)) + 18;
+}
+
+function compute(){
+  const P = {
+    wb: Number($("wb").value),
+    saddle: [Number($("saddleX").value), Number($("saddleY").value)],
+    grip:   [Number($("gripX").value),   Number($("gripY").value)],
+    step:   [Number($("stepX").value),   Number($("stepY").value)],
+    torso: Number($("torso").value), ua: Number($("upperArm").value), fa: Number($("forearm").value),
+    th: Number($("thigh").value), sh: Number($("shin").value),
+    curvePct: Number($("backCurve").value) || 100
+  };
+  const {saddle, grip, step} = P;
+  const fg = footGeom();
+  // サドル点は「シート表面（お尻の接地点）」。腰関節は骨盤の厚みぶん上に置く。
+  // 接地点にそのまま腰を置くと体全体がシートに沈んで見えるため、高さ補正を入れる
+  const hipLift = Number($("hipLift").value) || 0;
+  // 足つき時は体が前にずれる（シート前方ほど細く、脚が下りやすい）
+  const hip = mode === "ride" ? [saddle[0], saddle[1] + hipLift] : [saddle[0] + 100, saddle[1] + hipLift];
+  // 肩の位置: ハンドルと腕の長さから推定する
+  const dArm = Math.sqrt(Math.max(0, P.ua*P.ua + P.fa*P.fa - 2*P.ua*P.fa*Math.cos(150*Math.PI/180)));
+  const upright = [hip[0], hip[1] + P.torso];
+  let shoulder = upright;
+  const dUp = Math.hypot(grip[0]-upright[0], grip[1]-upright[1]);
+  if (dUp > dArm) {
+    const t = 1 - dArm / dUp; // 肩からグリップまでの距離がちょうど dArm になる位置まで肩を前へ出す
+    shoulder = [upright[0] + (grip[0]-upright[0]) * t, upright[1] + (grip[1]-upright[1]) * t];
+  }
+  const arm = ik(shoulder[0], shoulder[1], grip[0], grip[1], P.ua, P.fa, -1);
+  const lean = Math.atan2(shoulder[0]-hip[0], shoulder[1]-hip[1]) * 180/Math.PI;
+  const chord = Math.hypot(shoulder[0]-hip[0], shoulder[1]-hip[1]);
+  const bulge = Math.min(110, sagitta(P.torso, chord) * P.curvePct / 100);
+
+  // 脚: IKの目標は「足首」。接地は母指球(ball)で、届かないとつま先立ち(pitch)になる
+  const legLen = P.th + P.sh;
+  let ballPt, pitch = 0, anklePt, leg, stepLeg = null, stepAnkle = null, stepBall = null, stepFootPitch = 0.15;
+  if (mode === "ride") {
+    // 乗車姿勢ではステップは足の真ん中（土踏まず）で踏む。母指球で踏むと足首が後ろに下がり、膝の曲がりがきつくなる
+    ballPt = [step[0] + fg.footLen * 0.22, step[1]];
+    const sf = solveStepFoot(hip, P, fg, ballPt); // 脛と足の角度に制限を入れる
+    pitch = sf.pitch; anklePt = sf.anklePt; leg = sf.leg;
+  } else {
+    ballPt = [hip[0] + 40, 0];
+    // ステップがシート下にある車種では、下ろした脚（特に脛）がステップと前後方向で重なる。
+    // 接地位置をステップのはるか前にずらして、脚全体がステップを避けるようにする。
+    // （ステップが前にあるスクーター等は対象外： step がサドルから 200mm 以上前なら通常位置）
+    if (step[0] - saddle[0] < 200 && Math.abs(ballPt[0] - step[0]) < 200) ballPt = [step[0] + 190, 0];
+    anklePt = ankleFromBall(ballPt, fg, 0);
+    let dA = Math.hypot(anklePt[0]-hip[0], anklePt[1]-hip[1]);
+    if (dA > legLen) { // つま先立ち: 不足分から pitch を推定して足首を上げる
+      pitch = Math.asin(Math.min(0.9, (dA - legLen) / (fg.ankleBack + fg.ankleH)));
+      anklePt = ankleFromBall(ballPt, fg, pitch);
+      dA = Math.hypot(anklePt[0]-hip[0], anklePt[1]-hip[1]);
+    }
+    leg = ik(hip[0], hip[1], anklePt[0], anklePt[1], P.th, P.sh, +1);
+    if (mode === "left") { // 右足はステップのまま（土踏まずで踏み、同じ角度制限をかける）
+      stepBall = [step[0] + fg.footLen * 0.22, step[1]];
+      const sf = solveStepFoot(hip, P, fg, stepBall);
+      stepAnkle = sf.anklePt; stepLeg = sf.leg;
+      stepFootPitch = sf.pitch;
+    }
+  }
+  const margin = legLen - Math.hypot(anklePt[0]-hip[0], anklePt[1]-hip[1]);
+  const heelPt = heelFromBall(ballPt, fg, pitch);
+  const soleDir = (b, h) => { const d = Math.hypot(b[0]-h[0], b[1]-h[1]) || 1; return [(b[0]-h[0])/d, (b[1]-h[1])/d]; };
+  const sd = soleDir(ballPt, heelPt); // つま先は足裏（かかと→母指球）の延長方向へ
+  const toePt = [ballPt[0] + sd[0] * fg.footLen * 0.28, Math.max(0, ballPt[1] + sd[1] * fg.footLen * 0.28)];
+  const heelLift = Math.max(0, heelPt[1]);
+  const foot = {ball: ballPt, ankle: anklePt, heel: heelPt, toe: toePt};
+  let stepFoot = null;
+  if (stepLeg) {
+    const sHeel = heelFromBall(stepBall, fg, stepFootPitch);
+    const ssd = soleDir(stepBall, sHeel);
+    stepFoot = {ball: stepBall, ankle: stepAnkle, heel: sHeel,
+      toe: [stepBall[0] + ssd[0] * fg.footLen * 0.28, Math.max(0, stepBall[1] + ssd[1] * fg.footLen * 0.28)]};
+  }
+  lastPose = {hip, shoulder, elbowPt: arm.joint, kneePt: leg.joint, footTarget: anklePt,
+              stepKneePt: stepLeg ? stepLeg.joint : null, saddle, grip, step};
+  draw(P, hip, shoulder, arm, leg, stepLeg, bulge, foot, stepFoot);
+  const rows = [
+    ["胴の前傾", Math.round(lean) + "°（垂直から）"],
+    ["肘の角度", Math.round(arm.angle) + "°"],
+    ["背筋のカーブ", Math.round(bulge) + " mm（肩-シート間距離から補正）"],
+    ["膝の角度", Math.round(leg.angle) + "°"],
+    ["肩→グリップ", Math.round(Math.hypot(grip[0]-shoulder[0], grip[1]-shoulder[1])) + " mm"],
+    ["腰→ステップ", Math.round(Math.hypot(step[0]-hip[0], step[1]-hip[1])) + " mm"]
+  ];
+  if (mode !== "ride") {
+    rows.push(["足つきの余裕", Math.round(margin) + " mm（脚の長さ − 腰から足首までの距離）"]);
+    rows.push(["かかとの浮き", margin >= 0 ? "0 mm（足裏全体が届く）" : "約 " + Math.round(heelLift) + " mm（つま先立ち）"]);
+  }
+  if (stepLeg) rows.push(["右膝の角度（ステップ側）", Math.round(stepLeg.angle) + "°"]);
+  $("result").innerHTML = rows.map(r=>`<div>${r[0]}： <b>${r[1]}</b></div>`).join("");
+  $("judge").textContent =
+    mode === "ride" ? "乗車姿勢：肘 " + Math.round(arm.angle) + "° / 膝 " + Math.round(leg.angle) + "° / 前傾 " + Math.round(lean) + "°" :
+    margin >= 0 ? "足裏全体が地面に届きます（余裕 " + Math.round(margin) + " mm）。" :
+    "つま先立ちになります：かかとが約 " + Math.round(heelLift) + " mm 浮きます（不足 " + Math.abs(Math.round(margin)) + " mm）。腰をずらす・車体を傾けると届きやすくなります。";
+}
+
+function draw(P, hip, shoulder, arm, leg, stepLeg, bulge, foot, stepFoot){
+  const Y = y => 1200 - y;
+  const pt = p => [p[0], Y(p[1])];
+  const line = (a,b,c,w) => `<line x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" stroke="${c}" stroke-width="${w}" stroke-linecap="round"/>`;
+  const dot = (p,r,c) => `<circle cx="${p[0]}" cy="${p[1]}" r="${r}" fill="${c}"/>`;
+  const label = (p,t,c) => `<text x="${p[0]+18}" y="${p[1]-12}" font-size="42" fill="${c||'#333'}">${t}</text>`;
+  const mid = [(hip[0]+shoulder[0])/2, (hip[1]+shoulder[1])/2];
+  const dx = shoulder[0]-hip[0], dy = shoulder[1]-hip[1], L = Math.hypot(dx,dy) || 1;
+  const ctrl = [mid[0] - (dy/L)*bulge, mid[1] + (dx/L)*bulge]; // 胴の垂直方向（後ろ・上側）へ膨らませる
+  const head = [shoulder[0] + dx/L*130, shoulder[1] + dy/L*130];
+  // 足は靴の輪郭で描く。足裏は「かかと→母指球」を一直線の主軸にして、母指球→つま先は地面に沿わせる
+  const footPath = (f, stroke, fill) => {
+    const H = f.heel, B = f.ball, T = f.toe, A = f.ankle;
+    const outline = [
+      H, B, T,
+      [T[0] + 8, T[1] + 26],                                  // つま先の上
+      [(B[0] + A[0]) / 2 + 34, (B[1] + A[1]) / 2 + 20],       // 甲
+      [A[0] + 36, A[1] + 4],                                  // 足首の前
+      [A[0] - 4, A[1] + 32],                                  // 足首の上
+      [H[0] - 16, H[1] + (A[1] - H[1]) * 0.55 + 12]           // アキレス腱側
+    ];
+    const d = "M " + outline.map(p => pt(p).join(" ")).join(" L ") + " Z";
+    const soleLine = line(pt(H), pt(B), stroke, 13); // かかと→母指球の直線を太く明示
+    return `<path d="${d}" fill="${fill}" stroke="${stroke}" stroke-width="9" stroke-linejoin="round"/>${soleLine}`;
+  };
+  const R = 0, F = P.wb;
+  // 写真の重ね表示: 接地点が打たれていれば、写真の接地点が図の接地点に合うように写真を敷く（右向き写真のみ）
+  let overlayImg = "", wheels = `<circle cx="${R}" cy="${Y(310)}" r="310" fill="none" stroke="#555" stroke-width="10"/><circle cx="${F}" cy="${Y(310)}" r="310" fill="none" stroke="#555" stroke-width="10"/>`;
+  if (photo && picks.R && picks.F && $("overlayChk").checked && picks.F[0] > picks.R[0]) {
+    const k = P.wb / Math.hypot(picks.F[0]-picks.R[0], picks.F[1]-picks.R[1]); // 図の単位/px
+    const gy = (picks.R[1] + picks.F[1]) / 2;
+    overlayImg = `<image href="${photo.url}" x="${-picks.R[0]*k}" y="${1200 - gy*k}" width="${photo.w*k}" height="${photo.h*k}" opacity="0.55"/>`;
+    wheels = ""; // 写真のタイヤが見えるので、模式図の円は消す
+  }
+  $("view").innerHTML = `
+    ${overlayImg}
+    <line x1="-250" y1="${Y(0)}" x2="1650" y2="${Y(0)}" stroke="#888" stroke-width="4"/>
+    ${wheels}
+    <line x1="${pt(P.saddle)[0]}" y1="${pt(P.saddle)[1]}" x2="${pt(P.grip)[0]}" y2="${pt(P.grip)[1]}" stroke="#7aa7d9" stroke-width="4"/>
+    <line x1="${pt(P.saddle)[0]}" y1="${pt(P.saddle)[1]}" x2="${pt(P.step)[0]}" y2="${pt(P.step)[1]}" stroke="#7aa7d9" stroke-width="4"/>
+    ${stepLeg ? line(pt(hip), pt(stepLeg.joint), "#999", 26) + line(pt(stepLeg.joint), pt(stepFoot.ankle), "#999", 22) : ""}
+    ${stepFoot ? footPath(stepFoot, "#999", "#e6e6e6") : ""}
+    ${line(pt(hip), pt(leg.joint), "#333", 30)}
+    ${line(pt(leg.joint), pt(foot.ankle), "#333", 24)}
+    ${footPath(foot, "#333", "#f7f2e7")}
+    <path d="M ${pt(hip)[0]} ${pt(hip)[1]} Q ${pt(ctrl)[0]} ${pt(ctrl)[1]} ${pt(shoulder)[0]} ${pt(shoulder)[1]}" fill="none" stroke="#333" stroke-width="30" stroke-linecap="round"/>
+    ${line(pt(shoulder), pt(arm.joint), "#333", 24)}
+    ${line(pt(arm.joint), pt(P.grip), "#333", 20)}
+    <circle cx="${pt(head)[0]}" cy="${pt(head)[1]}" r="105" fill="none" stroke="#333" stroke-width="16"/>
+    ${dot(pt(P.saddle), 16, "#c0392b")}${label(pt(P.saddle), "サドル")}
+    ${dot(pt(P.grip), 16, "#c0392b")}${label(pt(P.grip), "グリップ")}
+    ${dot(pt(P.step), 16, "#c0392b")}${label(pt(P.step), "ステップ")}
+    ${mode === "left" && stepLeg ? label(pt(stepFoot.toe), "右足", "#888") : ""}
+    ${mode !== "ride" ? label(pt(foot.toe), "つま先", "#333") : ""}
+    ${mode !== "ride" ? `<text x="${pt(foot.heel)[0]-165}" y="${pt(foot.heel)[1]+58}" font-size="42" fill="#333">かかと</text>` : ""}
+    <text x="-230" y="${Y(1020)}" font-size="46" fill="#333">${cat}・${{ride:"乗車姿勢", both:"足つき（両足）", left:"足つき（左足だけ）"}[mode]}</text>`;
+}
+
+// ===== 写真からの点取り込み（オプション） =====
+let photo = null, picks = {}, pickTarget = "R";
+const PICK_ORDER = ["R", "F", "saddle", "grip", "step"];
+const PICK_LABEL = {R: "後輪接地点", F: "前輪接地点", saddle: "サドル", grip: "グリップ", step: "ステップ"};
+const pickBtns = $("pickBtns");
+PICK_ORDER.forEach(k=>{
+  const b = document.createElement("button");
+  b.textContent = PICK_LABEL[k]; b.dataset.pick = k;
+  b.onclick = ()=>{ pickTarget = k; drawPhoto(); };
+  pickBtns.appendChild(b);
+});
+function pickScale(){
+  if (!picks.R || !picks.F) return null;
+  const d = Math.hypot(picks.F[0]-picks.R[0], picks.F[1]-picks.R[1]);
+  return d > 0 ? d / curModel().wb : null; // px per mm
+}
+function drawPhoto(){
+  const svg = $("photoView");
+  document.querySelectorAll("[data-pick]").forEach(b=>b.classList.toggle("on", b.dataset.pick===pickTarget));
+  if (!photo) { $("pickStatus").textContent = "写真を選ぶと、ここに表示されるよ。"; return; }
+  svg.style.display = "block";
+  svg.setAttribute("viewBox", `0 0 ${photo.w} ${photo.h}`);
+  const r = Math.max(photo.w, photo.h) * 0.012;
+  const marks = Object.entries(picks).map(([k,p]) =>
+    `<circle cx="${p[0]}" cy="${p[1]}" r="${r}" fill="#e67e22" stroke="#fff" stroke-width="${r*0.3}"/><text x="${p[0]+r*1.5}" y="${p[1]-r}" font-size="${r*2.8}" fill="#c0392b" font-weight="bold">${PICK_LABEL[k]}</text>`).join("");
+  // シミュレーション結果（青）を写真の上に重ねる
+  let pose = "";
+  const ppm2 = pickScale();
+  if (lastPose && ppm2) {
+    const sign = Math.sign(picks.F[0]-picks.R[0]) || 1, gy = (picks.R[1]+picks.F[1])/2;
+    const mp = p => [picks.R[0] + p[0]*ppm2*sign, gy - p[1]*ppm2];
+    const wdt = Math.max(photo.w, photo.h) * 0.006;
+    const L = (a, b, w) => `<line x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" stroke="#2563eb" stroke-width="${w}" stroke-linecap="round" opacity="0.9"/>`;
+    const lp = lastPose;
+    pose = L(mp(lp.saddle), mp(lp.grip), wdt) + L(mp(lp.saddle), mp(lp.step), wdt)
+         + L(mp(lp.hip), mp(lp.shoulder), wdt*1.5) + L(mp(lp.shoulder), mp(lp.elbowPt), wdt)
+         + L(mp(lp.elbowPt), mp(lp.grip), wdt) + L(mp(lp.hip), mp(lp.kneePt), wdt)
+         + L(mp(lp.kneePt), mp(lp.footTarget), wdt);
+  }
+  svg.innerHTML = `<image href="${photo.url}" x="0" y="0" width="${photo.w}" height="${photo.h}"/>${pose}${marks}`;
+  const ppm = pickScale();
+  $("pickStatus").textContent = "打つ点：" + PICK_LABEL[pickTarget] +
+    (ppm ? ` ／ 縮尺 ${ppm.toFixed(3)} px/mm（ホイールベース ${curModel().wb} mmで換算）` : " ／ 先に後輪・前輪の接地点を打ってね");
+}
+$("photoView").addEventListener("click", e=>{
+  if (!photo) return;
+  const svg = $("photoView"), rct = svg.getBoundingClientRect();
+  const x = (e.clientX - rct.left) * photo.w / rct.width;
+  const y = (e.clientY - rct.top) * photo.h / rct.height;
+  applyPick(pickTarget, x, y);
+});
+function applyPick(k, x, y){
+  picks[k] = [x, y];
+  const ppm = pickScale();
+  if (ppm && k !== "R" && k !== "F") { // 接地点以外は実寸に換算して入力値へ
+    const sign = Math.sign(picks.F[0]-picks.R[0]) || 1;
+    const groundY = (picks.R[1] + picks.F[1]) / 2;
+    const mm = [(x - picks.R[0]) * sign / ppm, (groundY - y) / ppm];
+    if (k === "saddle") { $("saddleX").value = Math.round(mm[0]); $("saddleY").value = Math.round(mm[1]); }
+    if (k === "grip")   { $("gripX").value = Math.round(mm[0]);   $("gripY").value = Math.round(mm[1]); }
+    if (k === "step")   { $("stepX").value = Math.round(mm[0]);   $("stepY").value = Math.round(mm[1]); }
+  }
+  // 点は自動で次に進まない（タカシ指定）。打ち直したい点を自分で選ぶ
+  compute();
+  drawPhoto();
+}
+function loadPhoto(url, presetPicks) {
+  const img = new Image();
+  img.onload = ()=>{
+    photo = {url, w: img.naturalWidth, h: img.naturalHeight};
+    picks = presetPicks || {}; pickTarget = presetPicks ? "saddle" : "R";
+    compute(); drawPhoto();
+  };
+  img.onerror = ()=>{ $("pickStatus").textContent = "写真を読み込めなかった…URLを確認してみて。"; };
+  img.src = url;
+}
+$("photoFile").addEventListener("change", e=>{
+  const f = e.target.files[0]; if (!f) return;
+  loadPhoto(URL.createObjectURL(f));
+});
+$("loadUrl").onclick = ()=>{ const u = $("photoUrl").value.trim(); if (u) loadPhoto(u); };
+// === 車種写真（db/bikes_db.json と cache の写真から自動生成。手で編集しない） ===
+const MODEL_PHOTOS = /*PHOTOS_START*/ {} /*PHOTOS_END*/;
+$("loadSample").onclick = ()=>{
+  let ph = MODEL_PHOTOS[curModel().name];
+  if (!ph && Object.keys(MODEL_PHOTOS).length === 0) { alert("この公開版には車種写真は含まれていません（3点データと図のみ）。写真の重ね表示はローカル版で使えます。"); return; }
+  if (!ph) { // 写真が無い車種は CBR に切り替えてサンプル表示（車種名表示で区別できる）
+    if (cat !== "スポーツ") { cat = "スポーツ"; loadPreset(); }
+    modelIdx = MODELS["スポーツ"].findIndex(m => m.name.includes("CBR1000RR-R"));
+    if (modelIdx < 0) modelIdx = 0;
+    $("modelSel").value = String(modelIdx); applyModel();
+    ph = MODEL_PHOTOS[curModel().name];
+  }
+  loadPhoto(ph.uri, ph.picks);
+};
+$("overlayChk").addEventListener("change", compute);
+
+loadPreset();
+</script>
+<script type="module">
+// ===== v3試作：写真から体格推定（やり直し前提の柔らかい試作。丸ごと作り直し可） =====
+const $id = id => document.getElementById(id);
+const MP_BASE = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.20";
+const MP_MODEL = "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task";
+
+let landmarker = null, landmarkerPromise = null;
+function setStatus(msg) { $id("rpStatus").textContent = msg; }
+
+async function getLandmarker() {
+  if (landmarker) return landmarker;
+  if (!landmarkerPromise) {
+    landmarkerPromise = (async () => {
+      setStatus("検出モデルを読み込み中…（初回はダウンロードに数秒かかります）");
+      const vision = await import(MP_BASE + "/vision_bundle.mjs");
+      const fileset = await vision.FilesetResolver.forVisionTasks(MP_BASE + "/wasm");
+      const make = delegate => vision.PoseLandmarker.createFromOptions(fileset, {
+        baseOptions: { modelAssetPath: MP_MODEL, delegate },
+        runningMode: "IMAGE",
+        numPoses: 4
+      });
+      try { landmarker = await make("GPU"); }
+      catch (e) { landmarker = await make("CPU"); }
+      setStatus("");
+      return landmarker;
+    })();
+  }
+  return landmarkerPromise;
+}
+
+// ---- 部位の測定値の蓄積と合成 ----
+const SEG_LABEL = { torso: "胴", upperArm: "上腕", forearm: "前腕＋手", thigh: "大腿", shin: "脛", shoulderW: "肩幅", hipW: "腰幅" };
+const SEG_INPUT = { torso: "torso", upperArm: "upperArm", forearm: "forearm", thigh: "thigh", shin: "shin" };
+let measurements = {}; // seg -> [{v: mm(未校正), w: 信頼度}]
+
+function extractSegments(res) {
+  if (!res.landmarks || !res.landmarks.length) return null;
+  let best = 0, bestArea = -1;
+  res.landmarks.forEach((lm, i) => {
+    const xs = lm.map(p => p.x), ys = lm.map(p => p.y);
+    const area = (Math.max(...xs) - Math.min(...xs)) * (Math.max(...ys) - Math.min(...ys));
+    if (area > bestArea) { bestArea = area; best = i; }
+  });
+  const lm = res.landmarks[best], wl = res.worldLandmarks[best];
+  const d = (a, b) => Math.hypot(wl[a].x - wl[b].x, wl[a].y - wl[b].y, wl[a].z - wl[b].z) * 1000;
+  const vis = (...idx) => Math.min(...idx.map(i => lm[i].visibility ?? 0));
+  const mid = (a, b) => ({ x: (wl[a].x + wl[b].x) / 2, y: (wl[a].y + wl[b].y) / 2, z: (wl[a].z + wl[b].z) / 2 });
+  const sm = mid(11, 12), hm = mid(23, 24);
+  const torso = Math.hypot(sm.x - hm.x, sm.y - hm.y, sm.z - hm.z) * 1000;
+  return {
+    lm,
+    segs: [
+      ["torso", torso, vis(11, 12, 23, 24)],
+      ["upperArm", d(11, 13), vis(11, 13)], ["upperArm", d(12, 14), vis(12, 14)],
+      ["forearm", d(13, 15), vis(13, 15)], ["forearm", d(14, 16), vis(14, 16)],
+      ["thigh", d(23, 25), vis(23, 25)], ["thigh", d(24, 26), vis(24, 26)],
+      ["shin", d(25, 27), vis(25, 27)], ["shin", d(26, 28), vis(26, 28)],
+      ["shoulderW", d(11, 12), vis(11, 12)],
+      ["hipW", d(23, 24), vis(23, 24)]
+    ]
+  };
+}
+
+function addMeasurements(extracted) {
+  let adopted = [];
+  for (const [seg, v, w] of extracted.segs) {
+    if (w >= 0.5 && v > 50 && v < 900) {
+      (measurements[seg] ||= []).push({ v, w });
+      if (!adopted.includes(seg)) adopted.push(seg);
+    }
+  }
+  return adopted;
+}
+
+function calibrated() {
+  const raw = {}, stats = {};
+  for (const seg in measurements) {
+    const arr = measurements[seg];
+    // 外れ値除外：3件以上ある部位は中央値から±12%を超えた測定を平均から外す
+    // （関節の誤検出や別人の混入が1枚あっても推定が引っ張られないように）
+    let kept = arr;
+    if (arr.length >= 3) {
+      const sorted = arr.map(m => m.v).sort((a, b) => a - b);
+      const med = sorted.length % 2
+        ? sorted[(sorted.length - 1) / 2]
+        : (sorted[sorted.length / 2 - 1] + sorted[sorted.length / 2]) / 2;
+      const filtered = arr.filter(m => Math.abs(m.v - med) <= med * 0.12);
+      if (filtered.length) kept = filtered;
+    }
+    const wsum = kept.reduce((s, m) => s + m.w, 0);
+    raw[seg] = kept.reduce((s, m) => s + m.v * m.w, 0) / wsum;
+    stats[seg] = { used: kept.length, total: arr.length, excluded: arr.length - kept.length };
+  }
+  // 身長入力でスケール校正（写真だけでは絶対寸法が出ないため）
+  const H = parseFloat($id("height").value) * 10;
+  const ratio = { torso: 0.306, thigh: 0.244, shin: 0.241 };
+  let sum = 0, n = 0;
+  for (const k in ratio) if (raw[k]) { sum += raw[k] / ratio[k]; n++; }
+  const estH = n ? sum / n : null;
+  const scale = estH ? H / estH : 1;
+  const out = {};
+  for (const k in raw) out[k] = raw[k] * scale;
+  if (out.forearm) out.forearm += 70; // 手首からグリップ中心まで
+  return { out, scale, estH, stats };
+}
+
+function renderResult() {
+  const { out, scale, estH, stats } = calibrated();
+  const segs = Object.keys(SEG_LABEL).filter(s => out[s]);
+  if (!segs.length) { $id("rpResult").innerHTML = ""; $id("rpReflect").disabled = true; return; }
+  let html = "<table><tr><th>部位</th><th>推定 (mm)</th><th>現在の入力</th><th>採用数</th></tr>";
+  for (const s of segs) {
+    const cur = SEG_INPUT[s] ? $id(SEG_INPUT[s]).value : "—";
+    const st = stats[s];
+    const count = st.excluded ? `${st.used}/${st.total}（外れ値${st.excluded}件除外）` : `${st.used}`;
+    html += `<tr><td>${SEG_LABEL[s]}</td><td><b>${Math.round(out[s])}</b></td><td>${cur}</td><td>${count}</td></tr>`;
+  }
+  html += "</table>";
+  if (segs.some(s => stats[s].excluded))
+    html += `<p class="note">同じ部位の測定が3件以上あるとき、中央値から±12%を超えた測定は外れ値として平均から外しています。写真を増やすほど推定は安定します。</p>`;
+  if (estH) html += `<p class="note">スケール校正：写真からの身長推定 ${Math.round(estH)}mm → 入力身長に合わせて ×${scale.toFixed(2)}。前腕＋手は肘〜手首に70mm（手首〜グリップ中心）を足しています。肩幅・腰幅は今後のシルエット／両足つき用に表示のみ。</p>`;
+  $id("rpResult").innerHTML = html;
+  $id("rpReflect").disabled = !segs.some(s => SEG_INPUT[s]);
+}
+
+function drawThumb(img, lm, caption) {
+  const c = document.createElement("canvas");
+  const W = 300, H = Math.round(W * img.height / img.width);
+  c.width = W; c.height = H;
+  const ctx = c.getContext("2d");
+  ctx.drawImage(img, 0, 0, W, H);
+  const bones = [[11,12],[11,13],[13,15],[12,14],[14,16],[11,23],[12,24],[23,24],[23,25],[25,27],[24,26],[26,28]];
+  ctx.strokeStyle = "#4ade80"; ctx.lineWidth = 2;
+  for (const [a, b] of bones) {
+    ctx.beginPath();
+    ctx.moveTo(lm[a].x * W, lm[a].y * H);
+    ctx.lineTo(lm[b].x * W, lm[b].y * H);
+    ctx.stroke();
+  }
+  ctx.fillStyle = "#f43f5e";
+  for (const i of [11,12,13,14,15,16,23,24,25,26,27,28]) {
+    ctx.beginPath(); ctx.arc(lm[i].x * W, lm[i].y * H, 3.5, 0, 7); ctx.fill();
+  }
+  c.title = caption;
+  $id("rpThumbs").appendChild(c);
+}
+
+async function detectAndAdd(img, caption) {
+  const lmkr = await getLandmarker();
+  setStatus("検出中…");
+  const res = lmkr.detect(img);
+  const extracted = extractSegments(res);
+  if (!extracted) { setStatus("人を検出できませんでした。体が大きく写った写真で試してください。"); return false; }
+  const adopted = addMeasurements(extracted);
+  drawThumb(img, extracted.lm, caption);
+  renderResult();
+  setStatus(adopted.length
+    ? `検出しました（採用：${adopted.map(s => SEG_LABEL[s]).join("・")}）`
+    : "検出はできましたが、信頼度の高い部位がありませんでした。");
+  return adopted.length > 0;
+}
+
+// ---- 写真選択 ----
+$id("rpSelect").addEventListener("click", () => $id("rpFile").click());
+$id("rpFile").addEventListener("change", async e => {
+  for (const file of e.target.files) {
+    const bmp = await createImageBitmap(file);
+    await detectAndAdd(bmp, file.name);
+  }
+  e.target.value = "";
+});
+
+// ---- カメラ撮影 ----
+let camStream = null, camMode = null, camStep = null, holdHand = "right", facing = "user", autoTimer = null, autoOkCount = 0;
+
+function showGuide(name) {
+  for (const g of ["guideFull", "guideUpper", "guideLower"])
+    $id(g).style.display = g === name ? "" : "none";
+  // 持ち手が右手なら測定側（左半身）は画面左。左手持ちならガイドを反転
+  $id("guideFlip").setAttribute("transform", holdHand === "left" ? "translate(300,0) scale(-1,1)" : "");
+}
+function camMessage() {
+  const msg = camMode === "prop"
+    ? "スマホを置いて、全身がガイドに入る位置に立ってください"
+    : camStep === "upper"
+      ? "上半身：持ち手と反対側をガイドに合わせて、頭〜腰を撮ります"
+      : "下半身：スマホを下に向けて、腰〜足をガイドに合わせて撮ります";
+  $id("camMsg").textContent = msg;
+  $id("camHand").style.display = camMode === "half" ? "" : "none";
+}
+async function startCamera(mode) {
+  camMode = mode;
+  camStep = mode === "half" ? "upper" : null;
+  facing = "user";
+  $id("camFacing").textContent = "背面カメラ";
+  $id("camOverlay").style.display = "flex";
+  showGuide(mode === "prop" ? "guideFull" : "guideUpper");
+  camMessage();
+  if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    $id("camStatus").textContent = cameraGuidance(null);
+    return;
+  }
+  const perm = await cameraPermissionState();
+  if (perm === "denied") {
+    $id("camStatus").textContent = cameraGuidance({ name: "NotAllowedError" });
+    return;
+  }
+  $id("camStatus").textContent = perm === "prompt"
+    ? "カメラ許可の確認が出たら「許可」を選んでください…"
+    : "カメラ起動中…";
+  try {
+    await openStream();
+    $id("camStatus").textContent = mode === "prop" ? "全身を検出したら自動で撮影します" : "";
+    if (mode === "prop") startAutoCapture();
+    getLandmarker(); // 撮影中にモデルを先読み
+  } catch (err) {
+    // facingMode指定で失敗したら条件を緩めて再試行
+    try {
+      stopStream();
+      camStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+      const v = $id("camVideo");
+      v.srcObject = camStream;
+      v.classList.remove("mirror");
+      await v.play();
+      $id("camStatus").textContent = "";
+      if (mode === "prop") startAutoCapture();
+      getLandmarker();
+    } catch (err2) {
+      $id("camStatus").textContent = cameraGuidance(err2);
+    }
+  }
+}
+async function openStream() {
+  stopStream();
+  camStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing }, audio: false });
+  const v = $id("camVideo");
+  v.srcObject = camStream;
+  v.classList.toggle("mirror", facing === "user");
+  await v.play();
+}
+function stopStream() {
+  if (camStream) { camStream.getTracks().forEach(t => t.stop()); camStream = null; }
+  if (autoTimer) { clearInterval(autoTimer); autoTimer = null; }
+}
+function closeCamera() {
+  stopStream();
+  $id("camOverlay").style.display = "none";
+  camMode = null;
+}
+async function captureFrame() {
+  const v = $id("camVideo");
+  const c = document.createElement("canvas");
+  c.width = v.videoWidth; c.height = v.videoHeight;
+  c.getContext("2d").drawImage(v, 0, 0);
+  return createImageBitmap(c);
+}
+async function shoot() {
+  if (!camStream) return;
+  const img = await captureFrame();
+  const caption = camMode === "prop" ? "置いて撮影" : camStep === "upper" ? "上半身" : "下半身";
+  $id("camStatus").textContent = "検出中…";
+  const ok = await detectAndAdd(img, caption);
+  if (camMode === "half" && camStep === "upper") {
+    camStep = "lower";
+    showGuide("guideLower");
+    camMessage();
+    $id("camStatus").textContent = ok ? "上半身OK。次は下半身です" : "上半身の検出が不十分ですが、下半身に進みます（後で撮り直し可）";
+  } else {
+    closeCamera();
+  }
+}
+function startAutoCapture() {
+  autoOkCount = 0;
+  autoTimer = setInterval(async () => {
+    if (!camStream || camMode !== "prop") return;
+    try {
+      const lmkr = await getLandmarker();
+      const res = lmkr.detect($id("camVideo"));
+      const ex = extractSegments(res);
+      const key = [11, 12, 23, 24, 25, 26, 27, 28];
+      const ok = ex && key.every(i => (ex.lm[i].visibility ?? 0) > 0.6 && ex.lm[i].y > 0.02 && ex.lm[i].y < 0.98);
+      autoOkCount = ok ? autoOkCount + 1 : 0;
+      $id("camStatus").textContent = ok ? "そのまま静止してください…" : "全身を検出したら自動で撮影します";
+      if (autoOkCount >= 2) { clearInterval(autoTimer); autoTimer = null; shoot(); }
+    } catch (e) { /* 自動撮影が使えない環境では手動シャッターのみ */ }
+  }, 600);
+}
+$id("rpHalf").addEventListener("click", () => startCamera("half"));
+$id("rpProp").addEventListener("click", () => startCamera("prop"));
+$id("camShot").addEventListener("click", shoot);
+$id("camCancel").addEventListener("click", closeCamera);
+$id("camHand").addEventListener("click", () => {
+  holdHand = holdHand === "right" ? "left" : "right";
+  $id("camHand").textContent = holdHand === "right" ? "持ち手：右手" : "持ち手：左手";
+  showGuide(camStep === "upper" ? "guideUpper" : "guideLower");
+});
+$id("camFacing").addEventListener("click", async () => {
+  facing = facing === "user" ? "environment" : "user";
+  $id("camFacing").textContent = facing === "user" ? "背面カメラ" : "前面カメラ";
+  try { await openStream(); } catch (e) { $id("camStatus").textContent = "カメラ切替に失敗しました"; }
+});
+
+// ---- 反映とリセット ----
+$id("rpReflect").addEventListener("click", () => {
+  const { out } = calibrated();
+  for (const seg in SEG_INPUT) {
+    if (out[seg]) $id(SEG_INPUT[seg]).value = Math.round(out[seg]);
+  }
+  if (window.compute) window.compute();
+  setStatus("入力欄に反映しました。姿勢の図を確認してください。");
+});
+$id("rpClear").addEventListener("click", () => {
+  measurements = {};
+  $id("rpThumbs").innerHTML = "";
+  renderResult();
+  setStatus("");
+});
+
+// ---- カメラ許可まわり：状態確認とエラー別ガイド ----
+function cameraGuidance(err) {
+  if (!window.isSecureContext)
+    return "この開き方ではカメラを使えません（HTTPS配信のページでのみ許可できます）。Chrome / Safari で開くか、「写真を選ぶ」「標準カメラで撮る」を使ってください。";
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia)
+    return "このブラウザではページ内カメラを使えません。アプリ内ブラウザの場合は Chrome / Safari で開き直すか、「写真を選ぶ」「標準カメラで撮る」を使ってください。";
+  if (err && err.name === "NotAllowedError")
+    return "カメラが許可されていません。⋮メニュー → 設定 → サイトの設定 → カメラ からこのサイトを許可してから、もう一度お試しください（詳しくは「カメラが使えないとき」）。許可が取れない場合は「標準カメラで撮る」も使えます。";
+  if (err && (err.name === "NotFoundError" || err.name === "OverconstrainedError"))
+    return "使えるカメラが見つかりませんでした。「写真を選ぶ」か「標準カメラで撮る」を使ってください。";
+  return "カメラを起動できませんでした。「写真を選ぶ」か「標準カメラで撮る」を使ってください。";
+}
+async function cameraPermissionState() {
+  try {
+    const st = await navigator.permissions.query({ name: "camera" });
+    return st.state; // "granted" | "denied" | "prompt"
+  } catch (e) { return "unknown"; }
+}
+
+// ---- 標準カメラ撮影（許可不要のフォールバック） ----
+let capStep = null;
+$id("rpCapHalf").addEventListener("click", () => {
+  capStep = "upper";
+  setStatus("標準カメラが開きます。上半身（頭〜腰、持ち手と反対側の半身）を撮ってください。");
+  $id("rpCapFront").click();
+});
+$id("rpCapFull").addEventListener("click", () => {
+  capStep = "full";
+  setStatus("標準カメラが開きます。全身が入るように撮ってください。");
+  $id("rpCapRear").click();
+});
+$id("rpCapNext").addEventListener("click", () => {
+  setStatus("標準カメラが開きます。下半身（腰〜足）を撮ってください。");
+  $id("rpCapFront").click();
+});
+async function handleCaptureFile(e) {
+  const file = e.target.files[0];
+  e.target.value = "";
+  if (!file) return;
+  const bmp = await createImageBitmap(file);
+  const caption = capStep === "upper" ? "上半身（標準カメラ）" : capStep === "lower" ? "下半身（標準カメラ）" : "全身（標準カメラ）";
+  await detectAndAdd(bmp, caption);
+  if (capStep === "upper") {
+    capStep = "lower";
+    $id("rpCapNext").style.display = "";
+    setStatus("上半身を取り込みました。次に「下半身を撮る」を押してください。");
+  } else {
+    capStep = null;
+    $id("rpCapNext").style.display = "none";
+  }
+}
+$id("rpCapFront").addEventListener("change", handleCaptureFile);
+$id("rpCapRear").addEventListener("change", handleCaptureFile);
+</script>
+</body>
+</html>
